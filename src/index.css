@@ -1,0 +1,156 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-script: "Caveat", cursive;
+
+  --color-teal-deep: #094b53;
+  --color-teal-dark: #073f46;
+  --color-teal-mid: #146a74;
+  --color-amber-warm: #f5a623;
+  --color-amber-bright: #f7941d;
+  --color-lime-cta: #84c400;
+  --color-lime-hover: #73ac00;
+  --color-ice-bg: #eef7f8;
+  --color-ice-card: #f4fbfb;
+  --color-ice-border: #d7ebee;
+  --color-cream-warm: #faf1e0;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: var(--font-sans);
+    font-size: 16px;
+    color: #183135;
+    background-color: #ffffff;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+  }
+}
+
+.font-script {
+  font-family: var(--font-script);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+/* Torn-paper horizontal edge helper */
+.torn-edge-top {
+  mask-image: radial-gradient(circle at 12px 0, transparent 7px, #000 7.5px);
+  mask-size: 24px 100%;
+  mask-repeat: repeat-x;
+}
+
+/* Subtle travel icon doodle pattern overlay */
+.travel-doodle-pattern {
+  background-image: radial-gradient(rgba(9, 75, 83, 0.06) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* Custom vertical text for "25 Years of Experience" */
+.writing-vertical-rl {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+}
+
+/* Stamp / ticket zigzag edge on Brands Trust Us strip */
+.ticket-strip {
+  background-image:
+    linear-gradient(135deg, #d7ebee 25%, transparent 25%),
+    linear-gradient(225deg, #d7ebee 25%, transparent 25%);
+  background-position: top left;
+  background-size: 16px 8px;
+  background-repeat: repeat-x;
+}
+
+/* Navbar frosted glass pill & hover spotlight beam effect */
+.nav-glass-pill {
+  background: linear-gradient(
+    180deg,
+    rgba(9, 64, 71, 0.78) 0%,
+    rgba(6, 45, 51, 0.84) 100%
+  );
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow:
+    0 12px 32px rgba(5, 42, 47, 0.28),
+    inset 0 1px 1px rgba(255, 255, 255, 0.28),
+    inset 0 -1px 1px rgba(0, 0, 0, 0.2);
+}
+
+.nav-spotlight-beam {
+  clip-path: polygon(25% 0%, 75% 0%, 100% 100%, 0% 100%);
+  background:
+    radial-gradient(ellipse at 50% 82%, rgba(94, 234, 212, 0.28) 0%, transparent 65%),
+    linear-gradient(
+      180deg,
+      rgba(153, 246, 228, 0.62) 0%,
+      rgba(45, 212, 191, 0.34) 38%,
+      rgba(20, 184, 166, 0.12) 78%,
+      rgba(13, 148, 136, 0.02) 100%
+    );
+}
+
+.nav-spotlight-bar {
+  background: linear-gradient(90deg, #2dd4bf 0%, #ccfbf1 50%, #2dd4bf 100%);
+  box-shadow:
+    0 0 8px rgba(153, 246, 228, 0.95),
+    0 0 18px rgba(45, 212, 191, 0.85),
+    0 4px 16px rgba(20, 184, 166, 0.75);
+}
+
+/* Mobile & Tablet Transparent Frosted Glass Sidebar */
+.glass-sidebar-panel {
+  background: linear-gradient(
+    165deg,
+    rgba(255, 255, 255, 0.24) 0%,
+    rgba(16, 74, 82, 0.44) 36%,
+    rgba(6, 36, 41, 0.62) 100%
+  );
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  box-shadow:
+    0 24px 56px rgba(3, 22, 26, 0.45),
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.52),
+    inset 1px 0 1px rgba(255, 255, 255, 0.22),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.24);
+}
+
+.glass-sidebar-pill {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.28) 0%,
+    rgba(255, 255, 255, 0.08) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.glass-scrollbar::-webkit-scrollbar {
+  width: 4px;
+}
+
+.glass-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.glass-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.28);
+  border-radius: 9999px;
+}
+
+.glass-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+}
+
