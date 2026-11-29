@@ -682,10 +682,12 @@ export function TestimonialSliderSection({ testimonials }: { testimonials: Testi
   );
 }
 
-export function GalleryBentoGrid({ items }: { items: GalleryItemDTO[] }) {
+export function GalleryBentoGrid({ items, showAll = false }: { items: GalleryItemDTO[]; showAll?: boolean }) {
   const [lightboxImg, setLightboxImg] = useState<GalleryItemDTO | null>(null);
   const top = items.filter((i) => i.bentoGroup === 'top');
   const display = top.length >= 7 ? top.slice(0, 7) : items.slice(0, 7);
+  const displayedSet = new Set(display.map((d) => d.image));
+  const extraItems = showAll ? items.filter((i) => !displayedSet.has(i.image)) : [];
 
   if (display.length < 7) return null;
 
@@ -784,6 +786,25 @@ export function GalleryBentoGrid({ items }: { items: GalleryItemDTO[] }) {
             </button>
           </div>
         </div>
+
+        {extraItems.length > 0 && (
+          <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4">
+            {extraItems.map((item, i) => (
+              <button
+                key={i}
+                type="button"
+                onClick={() => setLightboxImg(item)}
+                className="h-44 rounded-2xl overflow-hidden group relative cursor-pointer"
+              >
+                <img
+                  src={item.image}
+                  alt={item.title}
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                />
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Display Accent Banner Text */}
         <div className="mt-8 text-right">

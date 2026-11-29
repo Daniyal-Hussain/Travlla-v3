@@ -633,7 +633,7 @@ export function HomePage() {
       <PricingCardsSection plans={data?.pricing || []} onSelectPlan={handleSelectPlan} />
 
       {/* Best Memorable Gallery */}
-      <GalleryBentoGrid items={data?.gallery || []} />
+      <GalleryBentoGrid items={data?.gallery || []} showAll />
 
       {/* Explore Popular Tours ! */}
       <section className="relative pt-16 pb-20 px-4 sm:px-6 bg-[#EEF7F8]">

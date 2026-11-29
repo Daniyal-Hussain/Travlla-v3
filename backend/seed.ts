@@ -123,8 +123,32 @@ export async function seedAdminAndMailDefaults(): Promise<void> {
   );
 }
 
+const CUSTOM_GALLERY_ITEMS = [
+  { title: 'Shangrila Resort & Lower Kachura Lake', location: 'Skardu, Gilgit-Baltistan', category: 'Lakes', image: '/assets/aistudio/image_6175_6f0b1e9f.jpg', bentoGroup: 'top' },
+  { title: 'Milky Way Over Sarfaranga Jeep', location: 'Skardu, Gilgit-Baltistan', category: 'Night Sky', image: '/assets/aistudio/IMG_1740.JPG_faa3855c.jpeg', bentoGroup: 'top' },
+  { title: 'Chunda Valley Blossoms & Pastures', location: 'Chunda Valley, Skardu', category: 'Valleys', image: '/assets/aistudio/chunda_511732b2.jpeg', bentoGroup: 'top' },
+  { title: 'Basho Valley Wooden Bridge', location: 'Basho, Skardu', category: 'Meadows', image: '/assets/aistudio/basho_e08b4211.jpg', bentoGroup: 'top' },
+  { title: 'Oasis Resort Starry Camp', location: 'Skardu, Gilgit-Baltistan', category: 'Resorts', image: '/assets/aistudio/Oasis-Resort-Skardu-_13__16fb43a7.jpg', bentoGroup: 'top' },
+  { title: 'Deosai Brown Bears Plateau', location: 'Deosai National Park', category: 'Wildlife', image: '/assets/aistudio/Deosai_2baf70bc.jpg', bentoGroup: 'top' },
+  { title: 'Upper Kachura Lake Boating', location: 'Kachura, Skardu', category: 'Lakes', image: '/assets/aistudio/kachuraboat_6da75af5.jpeg', bentoGroup: 'top' },
+  { title: 'Skardu Valley Cliff Overlook', location: 'Skardu, Gilgit-Baltistan', category: 'Adventure', image: '/assets/aistudio/Ringchan_2ce2ec69.webp', bentoGroup: 'carousel' },
+  { title: 'Shangrila Lake Yellow Boat', location: 'Lower Kachura, Skardu', category: 'Lakes', image: '/assets/aistudio/shangrilla1_a7e3b44f.jpeg', bentoGroup: 'carousel' },
+  { title: 'Oasis Resort Winter Snow', location: 'Skardu, Gilgit-Baltistan', category: 'Winter', image: '/assets/aistudio/winter1_1827a898.jpeg', bentoGroup: 'carousel' },
+  { title: 'Skardu Alpine Mirror Lake', location: 'Skardu, Gilgit-Baltistan', category: 'Mountains', image: '/assets/aistudio/katpana_df95fccc.jpeg', bentoGroup: 'carousel' },
+  { title: 'Mountain View Café Terrace', location: 'Skardu, Gilgit-Baltistan', category: 'Cafés', image: '/assets/aistudio/IMG_1792.JPG_63c5a7c5.jpeg', bentoGroup: 'carousel' },
+  { title: 'Highland Peaks Café Courtyard', location: 'Skardu, Gilgit-Baltistan', category: 'Cafés', image: '/assets/aistudio/image-4.jpg_f411d51e.jpeg', bentoGroup: 'carousel' },
+];
+
 export async function seedDatabase(): Promise<void> {
   await seedAdminAndMailDefaults();
+
+  const legacyGalleryCount = await GalleryItemModel.countDocuments({
+    image: { $regex: /^\/src\/assets\/images\// },
+  });
+  if (legacyGalleryCount > 0) {
+    await GalleryItemModel.deleteMany({});
+    await GalleryItemModel.insertMany(CUSTOM_GALLERY_ITEMS);
+  }
 
   const tourCount = await TourModel.countDocuments();
   if (tourCount > 0) return;
@@ -1092,22 +1116,6 @@ export async function seedDatabase(): Promise<void> {
       },
     ]),
 
-    GalleryItemModel.insertMany([
-      { title: 'Nusa Penida Cove', location: 'Bali, Indonesia', category: 'Beaches', image: IMG.baliNusa, bentoGroup: 'top' },
-      { title: 'Alpine Ridge Trek', location: 'Slovenia', category: 'Mountains', image: IMG.sloveniaBled, bentoGroup: 'top' },
-      { title: 'Golden Coast Portrait', location: 'Amalfi, Italy', category: 'Photography', image: IMG.galleryCamera, bentoGroup: 'top' },
-      { title: 'Limestone Horizon', location: 'Phuket, Thailand', category: 'Islands', image: IMG.thailandCliff, bentoGroup: 'top' },
-      { title: 'Emerald Inca Cliffs', location: 'Andes, Peru', category: 'Adventure', image: IMG.machuHike, bentoGroup: 'top' },
-      { title: 'Misty Dal Lake Balloon', location: 'Kashmir', category: 'Sky View', image: IMG.kashmirBalloon, bentoGroup: 'top' },
-      { title: 'Turquoise Bungalows', location: 'Maldives', category: 'Luxury', image: IMG.promoNightBungalows, bentoGroup: 'top' },
-      { title: 'Mediterranean Walk', location: 'Positano, Italy', category: 'Tours', image: IMG.serviceTourGuide, bentoGroup: 'carousel' },
-      { title: 'Overwater Lagoon', location: 'Maldives', category: 'Luxury', image: IMG.maldivesVillas, bentoGroup: 'carousel' },
-      { title: 'Snowy Pagoda Slopes', location: 'South Korea', category: 'Winter', image: IMG.southKorea, bentoGroup: 'carousel' },
-      { title: 'Swiss Mirror Lake', location: 'Interlaken', category: 'Mountains', image: IMG.switzerlandLake, bentoGroup: 'carousel' },
-      { title: 'Heated Spa Retreat', location: 'Zurich', category: 'Wellness', image: IMG.serviceSpa, bentoGroup: 'carousel' },
-      { title: 'Tokyo Waterfront', location: 'Japan', category: 'Cities', image: IMG.tokyoBridge, bentoGroup: 'carousel' },
-      { title: 'Paris Champs Gardens', location: 'France', category: 'Cities', image: IMG.parisEiffel, bentoGroup: 'carousel' },
-      { title: 'White Tiger Ridge', location: 'Sanctuary Reserve', category: 'Wildlife', image: IMG.wildlifeTiger, bentoGroup: 'carousel' },
-    ]),
+    GalleryItemModel.insertMany(CUSTOM_GALLERY_ITEMS),
   ]);
 }
