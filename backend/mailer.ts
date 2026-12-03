@@ -1,7 +1,58 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import nodemailer from 'nodemailer';
 import { EmailLogModel, MailSettingsModel } from './models.ts';
 
 export const DEFAULT_OWNER_EMAIL = 'gbtournature@gmail.com';
+
+const PERSISTED_MAIL_FILE = path.resolve(process.cwd(), '.data', 'mail-settings.json');
+
+export interface PersistedMailSettings {
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  smtpPass: string;
+  fromName: string;
+  notificationEmail: string;
+  autoNotifyBookings: boolean;
+  autoNotifyEnquiries: boolean;
+  autoReplyCustomers: boolean;
+}
+
+export function normalizeSmtpPass(raw: string, smtpHost = 'smtp.gmail.com'): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (smtpHost.toLowerCase().includes('gmail')) {
+    return trimmed.replace(/\s+/g, '');
+  }
+  return trimmed;
+}
+
+export function loadPersistedMailSettings(): Partial<PersistedMailSettings> | null {
+  try {
+    if (!fs.existsSync(PERSISTED_MAIL_FILE)) return null;
+    const raw = fs.readFileSync(PERSISTED_MAIL_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<PersistedMailSettings>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function savePersistedMailSettings(settings: PersistedMailSettings): void {
+  try {
+    const dir = path.dirname(PERSISTED_MAIL_FILE);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(PERSISTED_MAIL_FILE, JSON.stringify(settings, null, 2), {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
+  } catch (err) {
+    console.warn('Unable to persist mail settings to disk:', err);
+  }
+}
 
 export interface ResolvedMailConfig {
   smtpHost: string;
@@ -42,20 +93,40 @@ function normalizeOwnerEmail(candidate: string | undefined, fallback: string): s
 
 export async function getResolvedMailConfig(): Promise<ResolvedMailConfig> {
   const doc = await MailSettingsModel.findOne({ key: 'default' }).lean();
-  const smtpHost = doc?.smtpHost?.trim() || process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
-  const smtpPort = doc?.smtpPort || Number(process.env.SMTP_PORT) || 465;
+  const persisted = loadPersistedMailSettings();
+
+  const smtpHost =
+    doc?.smtpHost?.trim() ||
+    persisted?.smtpHost?.trim() ||
+    process.env.SMTP_HOST?.trim() ||
+    'smtp.gmail.com';
+  const smtpPort =
+    doc?.smtpPort ||
+    persisted?.smtpPort ||
+    Number(process.env.SMTP_PORT) ||
+    465;
   const smtpSecure =
     typeof doc?.smtpSecure === 'boolean'
       ? doc.smtpSecure
-      : process.env.SMTP_SECURE !== 'false';
+      : typeof persisted?.smtpSecure === 'boolean'
+        ? persisted.smtpSecure
+        : process.env.SMTP_SECURE !== 'false';
   const smtpUser = normalizeOwnerEmail(
-    doc?.smtpUser?.trim() || process.env.SMTP_USER?.trim(),
+    doc?.smtpUser?.trim() || persisted?.smtpUser?.trim() || process.env.SMTP_USER?.trim(),
     DEFAULT_OWNER_EMAIL,
   );
-  const smtpPass = (doc?.smtpPass || process.env.SMTP_PASS || '').trim();
-  const fromName = doc?.fromName?.trim() || 'TourNaure Travel';
+  const smtpPass = normalizeSmtpPass(
+    doc?.smtpPass || persisted?.smtpPass || process.env.SMTP_PASS || '',
+    smtpHost,
+  );
+  const fromName =
+    doc?.fromName?.trim() ||
+    persisted?.fromName?.trim() ||
+    'TourNaure Travel';
   const notificationEmail = normalizeOwnerEmail(
-    doc?.notificationEmail?.trim() || process.env.ADMIN_NOTIFICATION_EMAIL?.trim(),
+    doc?.notificationEmail?.trim() ||
+      persisted?.notificationEmail?.trim() ||
+      process.env.ADMIN_NOTIFICATION_EMAIL?.trim(),
     smtpUser || DEFAULT_OWNER_EMAIL,
   );
 
@@ -67,9 +138,9 @@ export async function getResolvedMailConfig(): Promise<ResolvedMailConfig> {
     smtpPass,
     fromName,
     notificationEmail,
-    autoNotifyBookings: doc?.autoNotifyBookings ?? true,
-    autoNotifyEnquiries: doc?.autoNotifyEnquiries ?? true,
-    autoReplyCustomers: doc?.autoReplyCustomers ?? true,
+    autoNotifyBookings: doc?.autoNotifyBookings ?? persisted?.autoNotifyBookings ?? true,
+    autoNotifyEnquiries: doc?.autoNotifyEnquiries ?? persisted?.autoNotifyEnquiries ?? true,
+    autoReplyCustomers: doc?.autoReplyCustomers ?? persisted?.autoReplyCustomers ?? true,
     configured: Boolean(smtpHost && smtpUser && smtpPass),
   };
 }

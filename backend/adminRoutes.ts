@@ -9,6 +9,9 @@ import {
 import {
   DEFAULT_OWNER_EMAIL,
   getResolvedMailConfig,
+  loadPersistedMailSettings,
+  normalizeSmtpPass,
+  savePersistedMailSettings,
   sendProjectEmail,
   verifySmtpConnection,
 } from './mailer.ts';
@@ -655,25 +658,34 @@ adminRouter.put('/mail-settings', requireAdmin, async (req, res, next) => {
     } = req.body as Record<string, unknown>;
 
     const existing = await MailSettingsModel.findOne({ key: 'default' });
-    const nextPass =
+    const persisted = loadPersistedMailSettings();
+    const nextHost = String(smtpHost || existing?.smtpHost || persisted?.smtpHost || 'smtp.gmail.com').trim();
+    const rawPass =
       typeof smtpPass === 'string' && smtpPass.trim().length > 0
-        ? smtpPass.trim()
-        : existing?.smtpPass || process.env.SMTP_PASS || '';
+        ? smtpPass
+        : existing?.smtpPass || persisted?.smtpPass || process.env.SMTP_PASS || '';
+    const nextPass = normalizeSmtpPass(rawPass, nextHost);
+
+    const payloadToSave = {
+      smtpHost: nextHost,
+      smtpPort: Number(smtpPort) || 465,
+      smtpSecure: typeof smtpSecure === 'boolean' ? smtpSecure : true,
+      smtpUser: String(smtpUser || DEFAULT_OWNER_EMAIL).trim(),
+      smtpPass: nextPass,
+      fromName: String(fromName || 'TourNaure Travel').trim(),
+      notificationEmail: String(notificationEmail || DEFAULT_OWNER_EMAIL).trim(),
+      autoNotifyBookings: typeof autoNotifyBookings === 'boolean' ? autoNotifyBookings : true,
+      autoNotifyEnquiries: typeof autoNotifyEnquiries === 'boolean' ? autoNotifyEnquiries : true,
+      autoReplyCustomers: typeof autoReplyCustomers === 'boolean' ? autoReplyCustomers : true,
+    };
+
+    savePersistedMailSettings(payloadToSave);
 
     const updated = await MailSettingsModel.findOneAndUpdate(
       { key: 'default' },
       {
         key: 'default',
-        smtpHost: String(smtpHost || 'smtp.gmail.com').trim(),
-        smtpPort: Number(smtpPort) || 465,
-        smtpSecure: typeof smtpSecure === 'boolean' ? smtpSecure : true,
-        smtpUser: String(smtpUser || DEFAULT_OWNER_EMAIL).trim(),
-        smtpPass: nextPass,
-        fromName: String(fromName || 'TourNaure Travel').trim(),
-        notificationEmail: String(notificationEmail || DEFAULT_OWNER_EMAIL).trim(),
-        autoNotifyBookings: typeof autoNotifyBookings === 'boolean' ? autoNotifyBookings : true,
-        autoNotifyEnquiries: typeof autoNotifyEnquiries === 'boolean' ? autoNotifyEnquiries : true,
-        autoReplyCustomers: typeof autoReplyCustomers === 'boolean' ? autoReplyCustomers : true,
+        ...payloadToSave,
         updatedAt: new Date(),
       },
       { upsert: true, new: true },

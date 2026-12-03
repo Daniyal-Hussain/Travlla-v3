@@ -404,6 +404,25 @@ export function AdminPortalPage() {
     }
   };
 
+  const savePendingMailSettingsIfNeeded = async () => {
+    if (!mailSettings) return;
+    if (!smtpPassInput.trim()) return;
+    const res = await adminApi.saveMailSettings({
+      smtpHost: mailSettings.smtpHost,
+      smtpPort: mailSettings.smtpPort,
+      smtpSecure: mailSettings.smtpSecure,
+      smtpUser: mailSettings.smtpUser,
+      smtpPass: smtpPassInput.trim(),
+      fromName: mailSettings.fromName,
+      notificationEmail: mailSettings.notificationEmail,
+      autoNotifyBookings: mailSettings.autoNotifyBookings,
+      autoNotifyEnquiries: mailSettings.autoNotifyEnquiries,
+      autoReplyCustomers: mailSettings.autoReplyCustomers,
+    });
+    setMailSettings(res.settings);
+    setSmtpPassInput('');
+  };
+
   const handleSaveMailSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!mailSettings) return;
@@ -423,7 +442,7 @@ export function AdminPortalPage() {
       });
       setMailSettings(res.settings);
       setSmtpPassInput('');
-      toast.success('Nodemailer SMTP settings saved to database');
+      toast.success('Nodemailer SMTP settings saved permanently');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save email settings');
     } finally {
@@ -434,6 +453,7 @@ export function AdminPortalPage() {
   const handleVerifySmtp = async () => {
     setMailBusy(true);
     try {
+      await savePendingMailSettingsIfNeeded();
       const res = await adminApi.verifyMailSettings();
       if (res.ok) {
         toast.success('SMTP connection verified successfully with Nodemailer!');
@@ -450,6 +470,7 @@ export function AdminPortalPage() {
   const handleSendTestEmail = async () => {
     setMailBusy(true);
     try {
+      await savePendingMailSettingsIfNeeded();
       const res = await adminApi.sendTestEmail(testRecipient);
       setEmailLogs(res.logs);
       if (res.result.ok) {

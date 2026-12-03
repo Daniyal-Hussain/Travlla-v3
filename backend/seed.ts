@@ -12,7 +12,7 @@ import {
   TourGuideModel,
   TourModel,
 } from './models.ts';
-import { DEFAULT_OWNER_EMAIL } from './mailer.ts';
+import { DEFAULT_OWNER_EMAIL, loadPersistedMailSettings, normalizeSmtpPass } from './mailer.ts';
 
 export const IMG = {
   heroMountains: '/src/assets/images/hero_mountains_vista_1795335066460.jpg',
@@ -79,24 +79,33 @@ export async function seedAdminAndMailDefaults(): Promise<void> {
   const badMailValues = new Set([
     'gbtoutnature@gmail.com',
   ]);
+  const persistedMail = loadPersistedMailSettings();
   const existingMail = await MailSettingsModel.findOne({ key: 'default' });
   if (!existingMail) {
-    const envNotif = process.env.ADMIN_NOTIFICATION_EMAIL?.trim() || '';
+    const envNotif = persistedMail?.notificationEmail?.trim() || process.env.ADMIN_NOTIFICATION_EMAIL?.trim() || '';
     const resolvedNotif = badMailValues.has(envNotif.toLowerCase()) ? DEFAULT_OWNER_EMAIL : (envNotif || DEFAULT_OWNER_EMAIL);
-    const envUser = process.env.SMTP_USER?.trim() || '';
+    const envUser = persistedMail?.smtpUser?.trim() || process.env.SMTP_USER?.trim() || '';
     const resolvedUser = badMailValues.has(envUser.toLowerCase()) ? DEFAULT_OWNER_EMAIL : (envUser || DEFAULT_OWNER_EMAIL);
+    const resolvedHost = persistedMail?.smtpHost?.trim() || process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
+    const resolvedPass = normalizeSmtpPass(
+      persistedMail?.smtpPass || process.env.SMTP_PASS || '',
+      resolvedHost,
+    );
     await MailSettingsModel.create({
       key: 'default',
-      smtpHost: process.env.SMTP_HOST?.trim() || 'smtp.gmail.com',
-      smtpPort: Number(process.env.SMTP_PORT) || 465,
-      smtpSecure: process.env.SMTP_SECURE !== 'false',
+      smtpHost: resolvedHost,
+      smtpPort: persistedMail?.smtpPort || Number(process.env.SMTP_PORT) || 465,
+      smtpSecure:
+        typeof persistedMail?.smtpSecure === 'boolean'
+          ? persistedMail.smtpSecure
+          : process.env.SMTP_SECURE !== 'false',
       smtpUser: resolvedUser,
-      smtpPass: process.env.SMTP_PASS?.trim() || '',
-      fromName: 'TourNaure Travel',
+      smtpPass: resolvedPass,
+      fromName: persistedMail?.fromName?.trim() || 'TourNaure Travel',
       notificationEmail: resolvedNotif,
-      autoNotifyBookings: true,
-      autoNotifyEnquiries: true,
-      autoReplyCustomers: true,
+      autoNotifyBookings: persistedMail?.autoNotifyBookings ?? true,
+      autoNotifyEnquiries: persistedMail?.autoNotifyEnquiries ?? true,
+      autoReplyCustomers: persistedMail?.autoReplyCustomers ?? true,
     });
   } else {
     let changed = false;
@@ -106,6 +115,10 @@ export async function seedAdminAndMailDefaults(): Promise<void> {
     }
     if (badMailValues.has((existingMail.notificationEmail || '').trim().toLowerCase())) {
       existingMail.notificationEmail = DEFAULT_OWNER_EMAIL;
+      changed = true;
+    }
+    if (!existingMail.smtpPass && persistedMail?.smtpPass) {
+      existingMail.smtpPass = normalizeSmtpPass(persistedMail.smtpPass, existingMail.smtpHost);
       changed = true;
     }
     if (changed) {
