@@ -1,4 +1,5 @@
 import bcrypt from 'bcryptjs';
+import { env } from '../config/env.ts';
 import {
   AdminUserModel,
   BlogPostModel,
@@ -11,8 +12,12 @@ import {
   TestimonialModel,
   TourGuideModel,
   TourModel,
-} from './models.ts';
-import { DEFAULT_OWNER_EMAIL, loadPersistedMailSettings, normalizeSmtpPass } from './mailer.ts';
+} from '../models/index.ts';
+import {
+  DEFAULT_OWNER_EMAIL,
+  loadEmbeddedMailSettings,
+  normalizeSmtpPass,
+} from '../services/mailer.service.ts';
 
 export const IMG = {
   heroMountains: '/src/assets/images/hero_mountains_vista_1795335066460.jpg',
@@ -44,10 +49,10 @@ export const IMG = {
 
 export async function seedAdminAndMailDefaults(): Promise<void> {
   const ownerEmail = DEFAULT_OWNER_EMAIL.trim().toLowerCase();
-  const envAdminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
-  const adminPassword = process.env.ADMIN_PASSWORD?.trim() || 'Admin@12345';
+  const envAdminEmail = env.adminEmail;
+  const envAdminPassword = env.adminPassword;
 
-  // Migrate any legacy or typo admin emails to gbtournature@gmail.com
+  // Migrate any legacy typo admin email to gbtournature@gmail.com
   const legacyEmails = ['gbtoutnature@gmail.com'];
   for (const legacyEmail of legacyEmails) {
     const legacyAdmin = await AdminUserModel.findOne({ email: legacyEmail });
@@ -62,46 +67,55 @@ export async function seedAdminAndMailDefaults(): Promise<void> {
     }
   }
 
-  const emailsToEnsure = Array.from(new Set([ownerEmail, ...(envAdminEmail ? [envAdminEmail] : [])]));
-  for (const email of emailsToEnsure) {
-    const existingAdmin = await AdminUserModel.findOne({ email });
-    if (!existingAdmin) {
-      const passwordHash = await bcrypt.hash(adminPassword, 10);
-      await AdminUserModel.create({
-        name: 'TourNaure Admin',
-        email,
-        passwordHash,
-        role: 'admin',
-      });
+  if (envAdminPassword) {
+    const emailsToEnsure = Array.from(new Set([ownerEmail, ...(envAdminEmail ? [envAdminEmail] : [])]));
+    for (const email of emailsToEnsure) {
+      const existingAdmin = await AdminUserModel.findOne({ email });
+      if (!existingAdmin) {
+        const passwordHash = await bcrypt.hash(envAdminPassword, 10);
+        await AdminUserModel.create({
+          name: 'TourNaure Admin',
+          email,
+          passwordHash,
+          role: 'admin',
+        });
+      }
+    }
+  } else {
+    const adminCount = await AdminUserModel.countDocuments();
+    if (adminCount === 0) {
+      console.info(
+        'No ADMIN_PASSWORD configured and no admin account exists yet. Complete first-run setup at /admin/login or set ADMIN_PASSWORD in environment variables.',
+      );
     }
   }
 
-  const badMailValues = new Set([
-    'gbtoutnature@gmail.com',
-  ]);
-  const persistedMail = loadPersistedMailSettings();
+  const badMailValues = new Set(['gbtoutnature@gmail.com']);
+  const persistedMail = loadEmbeddedMailSettings();
   const existingMail = await MailSettingsModel.findOne({ key: 'default' });
   if (!existingMail) {
-    const envNotif = persistedMail?.notificationEmail?.trim() || process.env.ADMIN_NOTIFICATION_EMAIL?.trim() || '';
-    const resolvedNotif = badMailValues.has(envNotif.toLowerCase()) ? DEFAULT_OWNER_EMAIL : (envNotif || DEFAULT_OWNER_EMAIL);
-    const envUser = persistedMail?.smtpUser?.trim() || process.env.SMTP_USER?.trim() || '';
-    const resolvedUser = badMailValues.has(envUser.toLowerCase()) ? DEFAULT_OWNER_EMAIL : (envUser || DEFAULT_OWNER_EMAIL);
-    const resolvedHost = persistedMail?.smtpHost?.trim() || process.env.SMTP_HOST?.trim() || 'smtp.gmail.com';
+    const envNotif = persistedMail?.notificationEmail?.trim() || env.adminNotificationEmail || '';
+    const resolvedNotif = badMailValues.has(envNotif.toLowerCase())
+      ? DEFAULT_OWNER_EMAIL
+      : envNotif || DEFAULT_OWNER_EMAIL;
+    const envUser = persistedMail?.smtpUser?.trim() || env.smtpUser || '';
+    const resolvedUser = badMailValues.has(envUser.toLowerCase())
+      ? DEFAULT_OWNER_EMAIL
+      : envUser || DEFAULT_OWNER_EMAIL;
+    const resolvedHost = persistedMail?.smtpHost?.trim() || env.smtpHost || 'smtp.gmail.com';
     const resolvedPass = normalizeSmtpPass(
-      persistedMail?.smtpPass || process.env.SMTP_PASS || '',
+      persistedMail?.smtpPass || env.smtpPass || '',
       resolvedHost,
     );
     await MailSettingsModel.create({
       key: 'default',
       smtpHost: resolvedHost,
-      smtpPort: persistedMail?.smtpPort || Number(process.env.SMTP_PORT) || 465,
+      smtpPort: persistedMail?.smtpPort || env.smtpPort || 465,
       smtpSecure:
-        typeof persistedMail?.smtpSecure === 'boolean'
-          ? persistedMail.smtpSecure
-          : process.env.SMTP_SECURE !== 'false',
+        typeof persistedMail?.smtpSecure === 'boolean' ? persistedMail.smtpSecure : env.smtpSecure,
       smtpUser: resolvedUser,
       smtpPass: resolvedPass,
-      fromName: persistedMail?.fromName?.trim() || 'TourNaure Travel',
+      fromName: persistedMail?.fromName?.trim() || env.emailFromName || 'TourNaure Travel',
       notificationEmail: resolvedNotif,
       autoNotifyBookings: persistedMail?.autoNotifyBookings ?? true,
       autoNotifyEnquiries: persistedMail?.autoNotifyEnquiries ?? true,
@@ -117,8 +131,11 @@ export async function seedAdminAndMailDefaults(): Promise<void> {
       existingMail.notificationEmail = DEFAULT_OWNER_EMAIL;
       changed = true;
     }
-    if (!existingMail.smtpPass && persistedMail?.smtpPass) {
-      existingMail.smtpPass = normalizeSmtpPass(persistedMail.smtpPass, existingMail.smtpHost);
+    if (!existingMail.smtpPass && (persistedMail?.smtpPass || env.smtpPass)) {
+      existingMail.smtpPass = normalizeSmtpPass(
+        persistedMail?.smtpPass || env.smtpPass,
+        existingMail.smtpHost,
+      );
       changed = true;
     }
     if (changed) {

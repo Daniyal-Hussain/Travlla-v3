@@ -6,7 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
-backend/backups/
 .data/
 playwright-report/
 test-results/

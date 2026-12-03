@@ -1,27 +1,39 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Eye, EyeOff, Lock, Mail, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Eye, EyeOff, Lock, Mail, ShieldCheck, UserCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { TravllaLogo } from '../components/TravllaLogo';
-import { adminApi, getStoredAdminToken } from '../lib/adminApi';
+import { adminApi } from '../lib/adminApi';
 
 export function AdminLoginPage() {
   const navigate = useNavigate();
+  const [name, setName] = useState('TourNaure Admin');
   const [email, setEmail] = useState('gbtournature@gmail.com');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    const token = getStoredAdminToken();
-    if (!token) return;
+    let active = true;
     adminApi
       .me()
       .then(() => {
-        navigate('/admin', { replace: true });
+        if (active) navigate('/admin', { replace: true });
       })
-      .catch(() => {});
+      .catch(() => {
+        adminApi
+          .bootstrapStatus()
+          .then((res) => {
+            if (active) setNeedsSetup(Boolean(res.needsSetup));
+          })
+          .catch(() => {});
+      });
+    return () => {
+      active = false;
+    };
   }, [navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -32,10 +44,30 @@ export function AdminLoginPage() {
       return;
     }
 
+    if (needsSetup) {
+      if (password.length < 8) {
+        setError('Please choose a password of at least 8 characters.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
+    }
+
     setSubmitting(true);
     try {
-      await adminApi.login(email.trim(), password);
-      toast.success('Signed in to TourNaure Admin Portal');
+      if (needsSetup) {
+        await adminApi.bootstrap({
+          name: name.trim() || 'TourNaure Admin',
+          email: email.trim(),
+          password,
+        });
+        toast.success('Admin account created and signed in');
+      } else {
+        await adminApi.login(email.trim(), password);
+        toast.success('Signed in to TourNaure Admin Portal');
+      }
       navigate('/admin', { replace: true });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Login failed';
@@ -82,10 +114,12 @@ export function AdminLoginPage() {
             <div className="mt-8 pt-6 border-t border-white/15 space-y-2 text-xs text-[#cce1e3]">
               <div className="font-semibold text-white">Administrator Access</div>
               <div className="font-mono text-[12px] break-all">
-                Email: gbtournature@gmail.com
+                Owner Email: gbtournature@gmail.com
               </div>
               <p className="text-[11px] leading-relaxed text-[#cce1e3]/90">
-                Use your configured <span className="font-mono">ADMIN_PASSWORD</span> (or default <span className="font-mono">Admin@12345</span> when unset).
+                {needsSetup
+                  ? 'First-time setup is active because ADMIN_PASSWORD is not configured yet. Set your initial admin password here or configure ADMIN_PASSWORD in your environment variables.'
+                  : 'Sign in with your configured administrator email and ADMIN_PASSWORD environment credential.'}
               </p>
               <button
                 type="button"
@@ -102,9 +136,13 @@ export function AdminLoginPage() {
 
           {/* Right Form Column */}
           <div className="lg:col-span-7 p-8 sm:p-10 flex flex-col justify-center">
-            <h2 className="font-display text-2xl font-bold text-[#094B53]">Admin Sign In</h2>
+            <h2 className="font-display text-2xl font-bold text-[#094B53]">
+              {needsSetup ? 'Create Admin Account' : 'Admin Sign In'}
+            </h2>
             <p className="mt-1.5 text-sm text-[#526c71]">
-              Authenticate with your administrator account connected to MongoDB.
+              {needsSetup
+                ? 'Set up your initial administrator credentials stored securely in MongoDB.'
+                : 'Authenticate with your administrator account connected to MongoDB.'}
             </p>
 
             {error && (
@@ -117,6 +155,26 @@ export function AdminLoginPage() {
             )}
 
             <form onSubmit={handleSubmit} className="mt-6 space-y-5">
+              {needsSetup && (
+                <div>
+                  <label htmlFor="admin-name" className="block text-sm font-semibold text-[#094B53] mb-1.5">
+                    Admin Name
+                  </label>
+                  <div className="relative">
+                    <UserCheck className="w-4 h-4 text-[#5d7a7f] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      id="admin-name"
+                      type="text"
+                      required
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="TourNaure Admin"
+                      className="w-full rounded-lg border border-slate-300 pl-10 pr-4 py-2.5 text-sm text-[#183135] focus:outline-none focus:border-[#094B53]"
+                    />
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label htmlFor="admin-email" className="block text-sm font-semibold text-[#094B53] mb-1.5">
                   Admin Email
@@ -137,7 +195,7 @@ export function AdminLoginPage() {
 
               <div>
                 <label htmlFor="admin-password" className="block text-sm font-semibold text-[#094B53] mb-1.5">
-                  Password
+                  {needsSetup ? 'Create Password (min 8 chars)' : 'Password'}
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-[#5d7a7f] absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -147,7 +205,7 @@ export function AdminLoginPage() {
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter your password"
+                    placeholder={needsSetup ? 'Create a strong password' : 'Enter your password'}
                     className="w-full rounded-lg border border-slate-300 pl-10 pr-11 py-2.5 text-sm text-[#183135] focus:outline-none focus:border-[#094B53]"
                   />
                   <button
@@ -161,12 +219,38 @@ export function AdminLoginPage() {
                 </div>
               </div>
 
+              {needsSetup && (
+                <div>
+                  <label htmlFor="admin-confirm-password" className="block text-sm font-semibold text-[#094B53] mb-1.5">
+                    Confirm Password
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-[#5d7a7f] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      id="admin-confirm-password"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Confirm your password"
+                      className="w-full rounded-lg border border-slate-300 pl-10 pr-4 py-2.5 text-sm text-[#183135] focus:outline-none focus:border-[#094B53]"
+                    />
+                  </div>
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={submitting}
                 className="w-full bg-[#094B53] hover:bg-[#073b42] disabled:opacity-60 text-white font-semibold text-sm py-3 rounded-lg transition-colors cursor-pointer"
               >
-                {submitting ? 'Signing in...' : 'Sign In to Admin Portal'}
+                {submitting
+                  ? needsSetup
+                    ? 'Creating account...'
+                    : 'Signing in...'
+                  : needsSetup
+                    ? 'Create Admin Account & Sign In'
+                    : 'Sign In to Admin Portal'}
               </button>
             </form>
 

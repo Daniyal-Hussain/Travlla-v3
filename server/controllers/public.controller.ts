@@ -1,11 +1,5 @@
-import { Router } from 'express';
-import mongoose from 'mongoose';
-import { adminRouter } from './adminRoutes.ts';
-import {
-  sendBookingNotifications,
-  sendEnquiryNotifications,
-  sendNewsletterNotifications,
-} from './mailer.ts';
+import type { NextFunction, Request, Response } from 'express';
+import { escapeRegex, getQueryString } from '../middleware/validate.ts';
 import {
   BlogPostModel,
   BookingModel,
@@ -19,15 +13,12 @@ import {
   TestimonialModel,
   TourGuideModel,
   TourModel,
-} from './models.ts';
-
-export const apiRouter = Router();
-
-apiRouter.use('/admin', adminRouter);
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
+} from '../models/index.ts';
+import {
+  sendBookingNotifications,
+  sendEnquiryNotifications,
+  sendNewsletterNotifications,
+} from '../services/mailer.service.ts';
 
 function buildLocationPattern(raw: string): string {
   const cleaned = raw.replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
@@ -35,16 +26,7 @@ function buildLocationPattern(raw: string): string {
   return tokens.join('[\\s,]*');
 }
 
-apiRouter.get('/health', (_req, res) => {
-  const readyState = mongoose.connection.readyState;
-  res.status(readyState === 1 ? 200 : 503).json({
-    ok: readyState === 1,
-    database: readyState === 1 ? 'mongodb-connected' : 'disconnected',
-    timestamp: new Date().toISOString(),
-  });
-});
-
-apiRouter.get('/home', async (_req, res, next) => {
+export async function getHome(_req: Request, res: Response, next: NextFunction) {
   try {
     const [destinations, tours, pricing, guides, blogs, gallery, testimonials] = await Promise.all([
       DestinationModel.find().lean(),
@@ -55,40 +37,44 @@ apiRouter.get('/home', async (_req, res, next) => {
       GalleryItemModel.find().lean(),
       TestimonialModel.find().lean(),
     ]);
-    res.json({ destinations, tours, pricing, guides, blogs, gallery, testimonials });
+    return res.json({ destinations, tours, pricing, guides, blogs, gallery, testimonials });
   } catch (err) {
-    next(err);
+    return next(err);
   }
-});
+}
 
-apiRouter.get('/destinations', async (req, res, next) => {
+export async function listDestinations(req: Request, res: Response, next: NextFunction) {
   try {
-    const { q, tag, continent } = req.query;
+    const q = getQueryString(req.query.q).trim();
+    const tag = getQueryString(req.query.tag).trim();
+    const continent = getQueryString(req.query.continent).trim();
+
     const filter: Record<string, unknown> = {};
-    if (typeof continent === 'string' && continent && continent !== 'All') {
+    if (continent && continent !== 'All') {
       filter.continent = continent;
     }
-    if (typeof q === 'string' && q.trim()) {
-      const safeQ = escapeRegex(q.trim());
+    if (q) {
+      const safeQ = escapeRegex(q);
       filter.$or = [
         { name: { $regex: safeQ, $options: 'i' } },
         { country: { $regex: safeQ, $options: 'i' } },
         { summary: { $regex: safeQ, $options: 'i' } },
       ];
     }
-    if (typeof tag === 'string' && tag.trim()) {
-      filter.summary = { $regex: escapeRegex(tag.trim()), $options: 'i' };
+    if (tag) {
+      filter.summary = { $regex: escapeRegex(tag), $options: 'i' };
     }
     const items = await DestinationModel.find(filter).lean();
-    res.json({ destinations: items });
+    return res.json({ destinations: items });
   } catch (err) {
-    next(err);
+    return next(err);
   }
-});
+}
 
-apiRouter.get('/destinations/:slug', async (req, res, next) => {
+export async function getDestinationBySlug(req: Request, res: Response, next: NextFunction) {
   try {
-    const item = await DestinationModel.findOne({ slug: req.params.slug }).lean();
+    const slug = String(req.params.slug || '');
+    const item = await DestinationModel.findOne({ slug }).lean();
     if (!item) {
       return res.status(404).json({ error: 'Destination not found' });
     }
@@ -100,25 +86,26 @@ apiRouter.get('/destinations/:slug', async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-apiRouter.post('/destinations/:slug/reviews', async (req, res, next) => {
+export async function addDestinationReview(req: Request, res: Response, next: NextFunction) {
   try {
+    const slug = String(req.params.slug || '');
     const { name, comment } = req.body as { name?: string; comment?: string };
-    if (!name?.trim() || !comment?.trim()) {
+    if (!String(name || '').trim() || !String(comment || '').trim()) {
       return res.status(400).json({ error: 'Name and message are required' });
     }
-    const dest = await DestinationModel.findOne({ slug: req.params.slug });
+    const dest = await DestinationModel.findOne({ slug });
     if (!dest) {
       return res.status(404).json({ error: 'Destination not found' });
     }
     const today = new Date();
     const formatted = `${String(today.getDate()).padStart(2, '0')}-${String(today.getMonth() + 1).padStart(2, '0')}-${today.getFullYear()}`;
     dest.reviews.unshift({
-      author: name.trim(),
+      author: String(name).trim(),
       date: formatted,
       avatar: dest.image,
-      comment: comment.trim(),
+      comment: String(comment).trim(),
       replies: [],
     });
     await dest.save();
@@ -126,27 +113,25 @@ apiRouter.post('/destinations/:slug/reviews', async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-apiRouter.get('/tours', async (req, res, next) => {
+export async function listTours(req: Request, res: Response, next: NextFunction) {
   try {
-    const {
-      location,
-      city,
-      activityType,
-      theme,
-      minNights,
-      maxNights,
-      hotelRating,
-      amenities,
-      sort,
-      search,
-    } = req.query;
+    const location = getQueryString(req.query.location).trim();
+    const city = getQueryString(req.query.city).trim();
+    const activityType = getQueryString(req.query.activityType).trim();
+    const theme = getQueryString(req.query.theme).trim();
+    const minNights = getQueryString(req.query.minNights).trim();
+    const maxNights = getQueryString(req.query.maxNights).trim();
+    const hotelRating = getQueryString(req.query.hotelRating).trim();
+    const amenities = getQueryString(req.query.amenities).trim();
+    const sort = getQueryString(req.query.sort).trim();
+    const search = getQueryString(req.query.search).trim();
 
     const filter: Record<string, unknown> = {};
     const andConditions: Array<Record<string, unknown>> = [];
 
-    if (typeof location === 'string' && location.trim() && location !== 'All') {
+    if (location && location !== 'All') {
       const locPattern = buildLocationPattern(location);
       const firstToken = escapeRegex(location.split(',')[0].trim());
       andConditions.push({
@@ -154,12 +139,14 @@ apiRouter.get('/tours', async (req, res, next) => {
           { location: { $regex: locPattern, $options: 'i' } },
           { city: { $regex: locPattern, $options: 'i' } },
           { title: { $regex: locPattern, $options: 'i' } },
-          ...(firstToken ? [{ location: { $regex: firstToken, $options: 'i' } }, { title: { $regex: firstToken, $options: 'i' } }] : []),
+          ...(firstToken
+            ? [{ location: { $regex: firstToken, $options: 'i' } }, { title: { $regex: firstToken, $options: 'i' } }]
+            : []),
         ],
       });
     }
-    if (typeof search === 'string' && search.trim()) {
-      const safeSearch = escapeRegex(search.trim());
+    if (search) {
+      const safeSearch = escapeRegex(search);
       andConditions.push({
         $or: [
           { location: { $regex: safeSearch, $options: 'i' } },
@@ -172,34 +159,36 @@ apiRouter.get('/tours', async (req, res, next) => {
     if (andConditions.length > 0) {
       filter.$and = andConditions;
     }
-    if (typeof city === 'string' && city.trim()) {
+    if (city) {
       const cities = city.split(',').map((c) => c.trim()).filter(Boolean);
       if (cities.length > 0) {
         filter.city = { $in: cities };
       }
     }
-    if (typeof activityType === 'string' && activityType.trim() && activityType !== 'All') {
-      filter.activityType = activityType.trim();
+    if (activityType && activityType !== 'All') {
+      filter.activityType = activityType;
     }
-    if (typeof theme === 'string' && theme.trim()) {
+    if (theme) {
       const themes = theme.split(',').map((t) => t.trim()).filter(Boolean);
       if (themes.length > 0) {
         filter.theme = { $in: themes };
       }
     }
     if (minNights || maxNights) {
-      filter.durationNights = {
-        ...(minNights ? { $gte: Number(minNights) } : {}),
-        ...(maxNights ? { $lte: Number(maxNights) } : {}),
-      };
+      const nightsRange: Record<string, number> = {};
+      if (minNights && !Number.isNaN(Number(minNights))) nightsRange.$gte = Number(minNights);
+      if (maxNights && !Number.isNaN(Number(maxNights))) nightsRange.$lte = Number(maxNights);
+      if (Object.keys(nightsRange).length > 0) {
+        filter.durationNights = nightsRange;
+      }
     }
-    if (typeof hotelRating === 'string' && hotelRating.trim()) {
+    if (hotelRating) {
       const ratings = hotelRating.split(',').map(Number).filter((n) => !Number.isNaN(n));
       if (ratings.length > 0) {
         filter.hotelRating = { $in: ratings };
       }
     }
-    if (typeof amenities === 'string' && amenities.trim()) {
+    if (amenities) {
       const ams = amenities.split(',').map((a) => a.trim()).filter(Boolean);
       if (ams.length > 0) {
         filter.amenities = { $all: ams };
@@ -212,15 +201,16 @@ apiRouter.get('/tours', async (req, res, next) => {
     else if (sort === 'rating') sortSpec = { rating: -1 };
 
     const tours = await TourModel.find(filter).sort(sortSpec).lean();
-    res.json({ tours, total: tours.length });
+    return res.json({ tours, total: tours.length });
   } catch (err) {
-    next(err);
+    return next(err);
   }
-});
+}
 
-apiRouter.get('/tours/:slug', async (req, res, next) => {
+export async function getTourBySlug(req: Request, res: Response, next: NextFunction) {
   try {
-    const tour = await TourModel.findOne({ slug: req.params.slug }).lean();
+    const slug = String(req.params.slug || '');
+    const tour = await TourModel.findOne({ slug }).lean();
     if (!tour) {
       return res.status(404).json({ error: 'Tour not found' });
     }
@@ -228,9 +218,9 @@ apiRouter.get('/tours/:slug', async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-apiRouter.post('/bookings', async (req, res, next) => {
+export async function createBooking(req: Request, res: Response, next: NextFunction) {
   try {
     const {
       tourSlug,
@@ -246,10 +236,11 @@ apiRouter.post('/bookings', async (req, res, next) => {
       pricePerDay,
     } = req.body as Record<string, string | number | undefined>;
 
-    if (!customerName || !customerEmail || !customerPhone) {
+    if (!String(customerName || '').trim() || !String(customerEmail || '').trim() || !String(customerPhone || '').trim()) {
       return res.status(400).json({ error: 'Customer name, email, and phone are required' });
     }
-    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(customerEmail));
+    const normalizedEmail = String(customerEmail).trim();
+    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
     if (!emailOk) {
       return res.status(400).json({ error: 'Please provide a valid email address' });
     }
@@ -268,7 +259,7 @@ apiRouter.post('/bookings', async (req, res, next) => {
       travelDate: String(travelDate || '5 Sep 2025'),
       travelers: numTravelers,
       customerName: String(customerName).trim(),
-      customerEmail: String(customerEmail).trim(),
+      customerEmail: normalizedEmail,
       customerPhone: String(customerPhone).trim(),
       specialRequests: String(specialRequests || '').trim(),
       pricePerDay: rate,
@@ -294,20 +285,21 @@ apiRouter.post('/bookings', async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-apiRouter.get('/services', async (_req, res, next) => {
+export async function listServices(_req: Request, res: Response, next: NextFunction) {
   try {
     const services = await ServiceModel.find().lean();
-    res.json({ services });
+    return res.json({ services });
   } catch (err) {
-    next(err);
+    return next(err);
   }
-});
+}
 
-apiRouter.get('/services/:slug', async (req, res, next) => {
+export async function getServiceBySlug(req: Request, res: Response, next: NextFunction) {
   try {
-    const service = await ServiceModel.findOne({ slug: req.params.slug }).lean();
+    const slug = String(req.params.slug || '');
+    const service = await ServiceModel.findOne({ slug }).lean();
     if (!service) {
       return res.status(404).json({ error: 'Service not found' });
     }
@@ -316,20 +308,21 @@ apiRouter.get('/services/:slug', async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-apiRouter.get('/guides', async (_req, res, next) => {
+export async function listGuides(_req: Request, res: Response, next: NextFunction) {
   try {
     const guides = await TourGuideModel.find().lean();
-    res.json({ guides });
+    return res.json({ guides });
   } catch (err) {
-    next(err);
+    return next(err);
   }
-});
+}
 
-apiRouter.get('/guides/:slug', async (req, res, next) => {
+export async function getGuideBySlug(req: Request, res: Response, next: NextFunction) {
   try {
-    const guide = await TourGuideModel.findOne({ slug: req.params.slug }).lean();
+    const slug = String(req.params.slug || '');
+    const guide = await TourGuideModel.findOne({ slug }).lean();
     if (!guide) {
       return res.status(404).json({ error: 'Tour guide not found' });
     }
@@ -338,33 +331,35 @@ apiRouter.get('/guides/:slug', async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-apiRouter.get('/blogs', async (req, res, next) => {
+export async function listBlogs(req: Request, res: Response, next: NextFunction) {
   try {
-    const { q, tag } = req.query;
+    const q = getQueryString(req.query.q).trim();
+    const tag = getQueryString(req.query.tag).trim();
     const filter: Record<string, unknown> = {};
-    if (typeof q === 'string' && q.trim()) {
-      const safeQ = escapeRegex(q.trim());
+    if (q) {
+      const safeQ = escapeRegex(q);
       filter.$or = [
         { title: { $regex: safeQ, $options: 'i' } },
         { author: { $regex: safeQ, $options: 'i' } },
         { excerpt: { $regex: safeQ, $options: 'i' } },
       ];
     }
-    if (typeof tag === 'string' && tag.trim()) {
-      filter.tags = { $regex: `^${escapeRegex(tag.trim())}$`, $options: 'i' };
+    if (tag) {
+      filter.tags = { $regex: `^${escapeRegex(tag)}$`, $options: 'i' };
     }
     const blogs = await BlogPostModel.find(filter).lean();
-    res.json({ blogs });
+    return res.json({ blogs });
   } catch (err) {
-    next(err);
+    return next(err);
   }
-});
+}
 
-apiRouter.get('/blogs/:slug', async (req, res, next) => {
+export async function getBlogBySlug(req: Request, res: Response, next: NextFunction) {
   try {
-    const post = await BlogPostModel.findOne({ slug: req.params.slug }).lean();
+    const slug = String(req.params.slug || '');
+    const post = await BlogPostModel.findOne({ slug }).lean();
     if (!post) {
       return res.status(404).json({ error: 'Blog post not found' });
     }
@@ -373,25 +368,26 @@ apiRouter.get('/blogs/:slug', async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-apiRouter.post('/blogs/:slug/comments', async (req, res, next) => {
+export async function addBlogComment(req: Request, res: Response, next: NextFunction) {
   try {
+    const slug = String(req.params.slug || '');
     const { name, comment } = req.body as { name?: string; comment?: string };
-    if (!name?.trim() || !comment?.trim()) {
+    if (!String(name || '').trim() || !String(comment || '').trim()) {
       return res.status(400).json({ error: 'Name and comment are required' });
     }
-    const post = await BlogPostModel.findOne({ slug: req.params.slug });
+    const post = await BlogPostModel.findOne({ slug });
     if (!post) {
       return res.status(404).json({ error: 'Blog post not found' });
     }
     const today = new Date();
     const formatted = `${String(today.getDate()).padStart(2, '0')}-${String(today.getMonth() + 1).padStart(2, '0')}-${today.getFullYear()}`;
     post.comments.unshift({
-      author: name.trim(),
+      author: String(name).trim(),
       date: formatted,
       avatar: post.image,
-      comment: comment.trim(),
+      comment: String(comment).trim(),
       replies: [],
     });
     await post.save();
@@ -399,60 +395,61 @@ apiRouter.post('/blogs/:slug/comments', async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-apiRouter.get('/testimonials', async (_req, res, next) => {
+export async function listTestimonials(_req: Request, res: Response, next: NextFunction) {
   try {
     const testimonials = await TestimonialModel.find().lean();
-    res.json({ testimonials });
+    return res.json({ testimonials });
   } catch (err) {
-    next(err);
+    return next(err);
   }
-});
+}
 
-apiRouter.get('/pricing', async (_req, res, next) => {
+export async function listPricing(_req: Request, res: Response, next: NextFunction) {
   try {
     const plans = await PricingPlanModel.find().lean();
-    res.json({ plans });
+    return res.json({ plans });
   } catch (err) {
-    next(err);
+    return next(err);
   }
-});
+}
 
-apiRouter.get('/faqs', async (_req, res, next) => {
+export async function listFaqs(_req: Request, res: Response, next: NextFunction) {
   try {
     const faqs = await FaqItemModel.find().lean();
-    res.json({ faqs });
+    return res.json({ faqs });
   } catch (err) {
-    next(err);
+    return next(err);
   }
-});
+}
 
-apiRouter.get('/gallery', async (_req, res, next) => {
+export async function listGallery(_req: Request, res: Response, next: NextFunction) {
   try {
     const items = await GalleryItemModel.find().lean();
-    res.json({ items });
+    return res.json({ items });
   } catch (err) {
-    next(err);
+    return next(err);
   }
-});
+}
 
-apiRouter.post('/contact', async (req, res, next) => {
+export async function submitContact(req: Request, res: Response, next: NextFunction) {
   try {
     const { name, email, subject, message, sourcePage } = req.body as Record<string, string | undefined>;
-    if (!name?.trim() || !email?.trim() || !message?.trim()) {
+    if (!String(name || '').trim() || !String(email || '').trim() || !String(message || '').trim()) {
       return res.status(400).json({ error: 'Name, email address, and message are required' });
     }
-    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+    const normalizedEmail = String(email).trim();
+    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
     if (!emailOk) {
       return res.status(400).json({ error: 'Please enter a valid email address' });
     }
     const enquiry = await EnquiryModel.create({
-      name: name.trim(),
-      email: email.trim(),
-      subject: (subject || 'General Travel Inquiry').trim(),
-      message: message.trim(),
-      sourcePage: (sourcePage || 'contact').trim(),
+      name: String(name).trim(),
+      email: normalizedEmail,
+      subject: String(subject || 'General Travel Inquiry').trim(),
+      message: String(message).trim(),
+      sourcePage: String(sourcePage || 'contact').trim(),
       status: 'New',
     });
 
@@ -468,15 +465,15 @@ apiRouter.post('/contact', async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-apiRouter.post('/newsletter', async (req, res, next) => {
+export async function subscribeNewsletter(req: Request, res: Response, next: NextFunction) {
   try {
     const { email } = req.body as { email?: string };
-    if (!email?.trim()) {
+    if (!String(email || '').trim()) {
       return res.status(400).json({ error: 'Email address is required' });
     }
-    const normalized = email.trim().toLowerCase();
+    const normalized = String(email).trim().toLowerCase();
     const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized);
     if (!emailOk) {
       return res.status(400).json({ error: 'Please enter a valid email address' });
@@ -491,4 +488,4 @@ apiRouter.post('/newsletter', async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}

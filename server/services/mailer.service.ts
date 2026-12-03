@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import nodemailer from 'nodemailer';
-import { EmailLogModel, MailSettingsModel } from './models.ts';
+import { getDatabaseMode } from '../config/database.ts';
+import { env } from '../config/env.ts';
+import { EmailLogModel, MailSettingsModel } from '../models/index.ts';
 
 export const DEFAULT_OWNER_EMAIL = 'gbtournature@gmail.com';
 
@@ -29,7 +31,8 @@ export function normalizeSmtpPass(raw: string, smtpHost = 'smtp.gmail.com'): str
   return trimmed;
 }
 
-export function loadPersistedMailSettings(): Partial<PersistedMailSettings> | null {
+export function loadEmbeddedMailSettings(): Partial<PersistedMailSettings> | null {
+  if (getDatabaseMode() === 'external') return null;
   try {
     if (!fs.existsSync(PERSISTED_MAIL_FILE)) return null;
     const raw = fs.readFileSync(PERSISTED_MAIL_FILE, 'utf-8');
@@ -41,7 +44,8 @@ export function loadPersistedMailSettings(): Partial<PersistedMailSettings> | nu
   }
 }
 
-export function savePersistedMailSettings(settings: PersistedMailSettings): void {
+export function saveEmbeddedMailSettings(settings: PersistedMailSettings): void {
+  if (getDatabaseMode() === 'external') return;
   try {
     const dir = path.dirname(PERSISTED_MAIL_FILE);
     fs.mkdirSync(dir, { recursive: true });
@@ -50,7 +54,7 @@ export function savePersistedMailSettings(settings: PersistedMailSettings): void
       mode: 0o600,
     });
   } catch (err) {
-    console.warn('Unable to persist mail settings to disk:', err);
+    console.warn('Unable to cache embedded-mode mail settings:', err);
   }
 }
 
@@ -93,40 +97,41 @@ function normalizeOwnerEmail(candidate: string | undefined, fallback: string): s
 
 export async function getResolvedMailConfig(): Promise<ResolvedMailConfig> {
   const doc = await MailSettingsModel.findOne({ key: 'default' }).lean();
-  const persisted = loadPersistedMailSettings();
+  const embedded = loadEmbeddedMailSettings();
 
   const smtpHost =
     doc?.smtpHost?.trim() ||
-    persisted?.smtpHost?.trim() ||
-    process.env.SMTP_HOST?.trim() ||
+    embedded?.smtpHost?.trim() ||
+    env.smtpHost ||
     'smtp.gmail.com';
   const smtpPort =
     doc?.smtpPort ||
-    persisted?.smtpPort ||
-    Number(process.env.SMTP_PORT) ||
+    embedded?.smtpPort ||
+    env.smtpPort ||
     465;
   const smtpSecure =
     typeof doc?.smtpSecure === 'boolean'
       ? doc.smtpSecure
-      : typeof persisted?.smtpSecure === 'boolean'
-        ? persisted.smtpSecure
-        : process.env.SMTP_SECURE !== 'false';
+      : typeof embedded?.smtpSecure === 'boolean'
+        ? embedded.smtpSecure
+        : env.smtpSecure;
   const smtpUser = normalizeOwnerEmail(
-    doc?.smtpUser?.trim() || persisted?.smtpUser?.trim() || process.env.SMTP_USER?.trim(),
+    doc?.smtpUser?.trim() || embedded?.smtpUser?.trim() || env.smtpUser,
     DEFAULT_OWNER_EMAIL,
   );
   const smtpPass = normalizeSmtpPass(
-    doc?.smtpPass || persisted?.smtpPass || process.env.SMTP_PASS || '',
+    doc?.smtpPass || embedded?.smtpPass || env.smtpPass || '',
     smtpHost,
   );
   const fromName =
     doc?.fromName?.trim() ||
-    persisted?.fromName?.trim() ||
+    embedded?.fromName?.trim() ||
+    env.emailFromName ||
     'TourNaure Travel';
   const notificationEmail = normalizeOwnerEmail(
     doc?.notificationEmail?.trim() ||
-      persisted?.notificationEmail?.trim() ||
-      process.env.ADMIN_NOTIFICATION_EMAIL?.trim(),
+      embedded?.notificationEmail?.trim() ||
+      env.adminNotificationEmail,
     smtpUser || DEFAULT_OWNER_EMAIL,
   );
 
@@ -138,9 +143,9 @@ export async function getResolvedMailConfig(): Promise<ResolvedMailConfig> {
     smtpPass,
     fromName,
     notificationEmail,
-    autoNotifyBookings: doc?.autoNotifyBookings ?? persisted?.autoNotifyBookings ?? true,
-    autoNotifyEnquiries: doc?.autoNotifyEnquiries ?? persisted?.autoNotifyEnquiries ?? true,
-    autoReplyCustomers: doc?.autoReplyCustomers ?? persisted?.autoReplyCustomers ?? true,
+    autoNotifyBookings: doc?.autoNotifyBookings ?? embedded?.autoNotifyBookings ?? true,
+    autoNotifyEnquiries: doc?.autoNotifyEnquiries ?? embedded?.autoNotifyEnquiries ?? true,
+    autoReplyCustomers: doc?.autoReplyCustomers ?? embedded?.autoReplyCustomers ?? true,
     configured: Boolean(smtpHost && smtpUser && smtpPass),
   };
 }
@@ -256,14 +261,14 @@ export async function sendBookingNotifications(booking: {
   if (cfg.autoNotifyBookings) {
     const subject = `New Tour Booking ${booking.bookingRef} — ${booking.tourTitle}`;
     const text = [
-      `New Tour Booking Received`,
+      'New Tour Booking Received',
       `Reference: ${booking.bookingRef}`,
       `Tour: ${booking.tourTitle} (${booking.location})`,
       `Activity: ${booking.activityType}`,
       `Travel Date: ${booking.travelDate}`,
       `Travelers: ${booking.travelers}`,
       `Total Estimate: $${booking.totalEstimate}`,
-      ``,
+      '',
       `Customer: ${booking.customerName}`,
       `Email: ${booking.customerEmail}`,
       `Phone: ${booking.customerPhone}`,
@@ -341,12 +346,12 @@ export async function sendEnquiryNotifications(enquiry: {
   if (cfg.autoNotifyEnquiries) {
     const subject = `New Enquiry: ${enquiry.subject} — from ${enquiry.name}`;
     const text = [
-      `New Contact Enquiry`,
+      'New Contact Enquiry',
       `From: ${enquiry.name} <${enquiry.email}>`,
       `Subject: ${enquiry.subject}`,
       `Source Page: ${enquiry.sourcePage}`,
-      ``,
-      `Message:`,
+      '',
+      'Message:',
       enquiry.message,
     ].join('\n');
 
@@ -401,20 +406,10 @@ export async function sendEnquiryNotifications(enquiry: {
 export async function sendNewsletterNotifications(subscriberEmail: string): Promise<void> {
   const cfg = await getResolvedMailConfig();
   await sendProjectEmail({
-    to: subscriberEmail,
-    subject: 'Welcome to TourNaure Weekly Travel Updates',
-    text: `Welcome to TourNaure!\n\nYou are now subscribed to receive curated alpine, island, and cultural travel dispatches.\n\nQuestions? Write to us anytime at ${cfg.notificationEmail}.`,
-    html: `
-      <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #d7ebee;border-radius:12px;overflow:hidden;">
-        <div style="background:#094B53;color:#ffffff;padding:20px 24px;">
-          <h2 style="margin:0;font-size:20px;">Welcome to TourNaure</h2>
-        </div>
-        <div style="padding:24px;color:#183135;font-size:14px;line-height:1.6;">
-          <p>You are subscribed to TourNaure weekly travel updates.</p>
-          <p>Expect curated destination guides, seasonal offers, and expedition itineraries.</p>
-        </div>
-      </div>
-    `,
+    to: cfg.notificationEmail,
+    subject: `New Newsletter Subscriber: ${subscriberEmail} — TourNaure`,
+    text: `New newsletter signup: ${subscriberEmail}`,
+    html: `<p>New newsletter subscriber joined TourNaure: <strong>${escapeHtml(subscriberEmail)}</strong></p>`,
     category: 'newsletter',
   });
 }

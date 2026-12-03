@@ -1,25 +1,11 @@
-const TOKEN_KEY = 'tournaure_admin_token';
 let memoryToken: string | null = null;
 
 export function getStoredAdminToken(): string | null {
-  if (memoryToken) return memoryToken;
-  try {
-    const stored = localStorage.getItem(TOKEN_KEY);
-    if (stored) memoryToken = stored;
-    return stored;
-  } catch {
-    return memoryToken;
-  }
+  return memoryToken;
 }
 
 export function setStoredAdminToken(token: string | null): void {
   memoryToken = token;
-  try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    // ignore storage restriction
-  }
 }
 
 export interface AdminUserDTO {
@@ -183,6 +169,16 @@ async function adminRequest<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export const adminApi = {
+  bootstrapStatus: () =>
+    adminRequest<{ needsSetup: boolean }>('/api/admin/bootstrap-status'),
+  bootstrap: async (payload: { name?: string; email: string; password: string }) => {
+    const res = await adminRequest<{ token: string; admin: AdminUserDTO }>('/api/admin/bootstrap', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    setStoredAdminToken(res.token);
+    return res;
+  },
   login: async (email: string, password: string) => {
     const res = await adminRequest<{ token: string; admin: AdminUserDTO }>('/api/admin/login', {
       method: 'POST',

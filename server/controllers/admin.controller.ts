@@ -1,20 +1,9 @@
-import { Router } from 'express';
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
-import {
-  ADMIN_COOKIE_NAME,
-  type AuthenticatedAdminRequest,
-  requireAdmin,
-  signAdminToken,
-} from './auth.ts';
-import {
-  DEFAULT_OWNER_EMAIL,
-  getResolvedMailConfig,
-  loadPersistedMailSettings,
-  normalizeSmtpPass,
-  savePersistedMailSettings,
-  sendProjectEmail,
-  verifySmtpConnection,
-} from './mailer.ts';
+import type { NextFunction, Request, Response } from 'express';
+import { env } from '../config/env.ts';
+import { ADMIN_COOKIE_NAME, type AuthenticatedAdminRequest, signAdminToken } from '../middleware/auth.ts';
+import { escapeRegex, getQueryString } from '../middleware/validate.ts';
 import {
   AdminUserModel,
   BookingModel,
@@ -24,9 +13,16 @@ import {
   MailSettingsModel,
   NewsletterSubscriberModel,
   TourModel,
-} from './models.ts';
-
-export const adminRouter = Router();
+} from '../models/index.ts';
+import {
+  DEFAULT_OWNER_EMAIL,
+  getResolvedMailConfig,
+  loadEmbeddedMailSettings,
+  normalizeSmtpPass,
+  saveEmbeddedMailSettings,
+  sendProjectEmail,
+  verifySmtpConnection,
+} from '../services/mailer.service.ts';
 
 function slugify(input: string): string {
   return input
@@ -36,16 +32,109 @@ function slugify(input: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-// ---------------------------------------------------------------------------
-// Auth Routes
-// ---------------------------------------------------------------------------
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
-adminRouter.post('/login', async (req, res, next) => {
+function safeTimingEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf-8');
+  const bufB = Buffer.from(b, 'utf-8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function setAdminSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.cookie(ADMIN_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+    ...(isHttps ? { partitioned: true } : {}),
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  });
+}
+
+export async function getBootstrapStatus(_req: Request, res: Response, next: NextFunction) {
+  try {
+    const adminCount = await AdminUserModel.countDocuments();
+    const needsSetup = adminCount === 0 && !env.adminPassword;
+    return res.json({ needsSetup });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function bootstrapAdmin(req: Request, res: Response, next: NextFunction) {
+  try {
+    if (env.adminPassword) {
+      return res.status(403).json({
+        error: 'Initial setup is locked because ADMIN_PASSWORD is configured on the server.',
+      });
+    }
+
+    const existingCount = await AdminUserModel.countDocuments();
+    if (existingCount > 0) {
+      return res.status(403).json({ error: 'Administrator account already exists.' });
+    }
+
+    const { email, password, name } = req.body as {
+      email?: string;
+      password?: string;
+      name?: string;
+    };
+
+    const normalizedEmail = String(email || DEFAULT_OWNER_EMAIL).trim().toLowerCase();
+    if (!normalizedEmail || !normalizedEmail.includes('@')) {
+      return res.status(400).json({ error: 'A valid admin email is required.' });
+    }
+    if (typeof password !== 'string' || password.length < 8) {
+      return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const admin = await AdminUserModel.create({
+      name: String(name || 'TourNaure Admin').trim() || 'TourNaure Admin',
+      email: normalizedEmail,
+      passwordHash,
+      role: 'admin',
+      lastLoginAt: new Date(),
+    });
+
+    const payload = {
+      id: String(admin._id),
+      email: admin.email,
+      name: admin.name,
+      role: 'admin' as const,
+    };
+    const token = signAdminToken(payload);
+    setAdminSessionCookie(req, res, token);
+
+    return res.status(201).json({
+      token,
+      admin: {
+        id: payload.id,
+        name: admin.name,
+        email: admin.email,
+        role: admin.role,
+        lastLoginAt: admin.lastLoginAt,
+      },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}
+
+export async function login(req: Request, res: Response, next: NextFunction) {
   try {
     const { email, password } = req.body as { email?: string; password?: string };
-    const normalizedEmail = (email || '').trim().toLowerCase();
+    const normalizedEmail = String(email || '').trim().toLowerCase();
 
-    if (!normalizedEmail || !password) {
+    if (!normalizedEmail || typeof password !== 'string' || !password) {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
 
@@ -54,7 +143,17 @@ adminRouter.post('/login', async (req, res, next) => {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
 
-    const valid = await bcrypt.compare(password, admin.passwordHash);
+    const isConfiguredEnvOwner =
+      Boolean(env.adminPassword) &&
+      (normalizedEmail === DEFAULT_OWNER_EMAIL.toLowerCase() ||
+        (Boolean(env.adminEmail) && normalizedEmail === env.adminEmail));
+
+    let valid = await bcrypt.compare(password, admin.passwordHash);
+    if (!valid && isConfiguredEnvOwner && safeTimingEquals(password, env.adminPassword)) {
+      admin.passwordHash = await bcrypt.hash(env.adminPassword, 10);
+      valid = true;
+    }
+
     if (!valid) {
       return res.status(401).json({ error: 'Invalid email or password.' });
     }
@@ -69,16 +168,7 @@ adminRouter.post('/login', async (req, res, next) => {
       role: 'admin' as const,
     };
     const token = signAdminToken(payload);
-
-    const isHttps =
-      req.secure || req.headers['x-forwarded-proto'] === 'https';
-
-    res.cookie(ADMIN_COOKIE_NAME, token, {
-      httpOnly: true,
-      sameSite: isHttps ? 'none' : 'lax',
-      secure: isHttps,
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    setAdminSessionCookie(req, res, token);
 
     return res.json({
       token,
@@ -93,19 +183,19 @@ adminRouter.post('/login', async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.post('/logout', (req, res) => {
-  const isHttps =
-    req.secure || req.headers['x-forwarded-proto'] === 'https';
+export function logout(req: Request, res: Response) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   res.clearCookie(ADMIN_COOKIE_NAME, {
     sameSite: isHttps ? 'none' : 'lax',
     secure: isHttps,
+    ...(isHttps ? { partitioned: true } : {}),
   });
-  res.json({ ok: true });
-});
+  return res.json({ ok: true });
+}
 
-adminRouter.get('/me', requireAdmin, async (req: AuthenticatedAdminRequest, res, next) => {
+export async function getMe(req: AuthenticatedAdminRequest, res: Response, next: NextFunction) {
   try {
     const admin = await AdminUserModel.findById(req.admin?.id).select('-passwordHash').lean();
     if (!admin) {
@@ -123,9 +213,9 @@ adminRouter.get('/me', requireAdmin, async (req: AuthenticatedAdminRequest, res,
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.put('/profile', requireAdmin, async (req: AuthenticatedAdminRequest, res, next) => {
+export async function updateProfile(req: AuthenticatedAdminRequest, res: Response, next: NextFunction) {
   try {
     const { name, currentPassword, newPassword } = req.body as {
       name?: string;
@@ -138,15 +228,15 @@ adminRouter.put('/profile', requireAdmin, async (req: AuthenticatedAdminRequest,
       return res.status(404).json({ error: 'Admin account not found' });
     }
 
-    if (name && name.trim()) {
+    if (typeof name === 'string' && name.trim()) {
       admin.name = name.trim();
     }
 
     if (newPassword) {
-      if (newPassword.length < 6) {
+      if (typeof newPassword !== 'string' || newPassword.length < 6) {
         return res.status(400).json({ error: 'New password must be at least 6 characters.' });
       }
-      if (!currentPassword) {
+      if (typeof currentPassword !== 'string' || !currentPassword) {
         return res.status(400).json({ error: 'Current password is required to change password.' });
       }
       const matches = await bcrypt.compare(currentPassword, admin.passwordHash);
@@ -170,13 +260,9 @@ adminRouter.put('/profile', requireAdmin, async (req: AuthenticatedAdminRequest,
   } catch (err) {
     return next(err);
   }
-});
+}
 
-// ---------------------------------------------------------------------------
-// Overview Analytics
-// ---------------------------------------------------------------------------
-
-adminRouter.get('/overview', requireAdmin, async (_req, res, next) => {
+export async function getOverview(_req: Request, res: Response, next: NextFunction) {
   try {
     const [
       bookingsTotal,
@@ -240,21 +326,18 @@ adminRouter.get('/overview', requireAdmin, async (_req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-// ---------------------------------------------------------------------------
-// Bookings CRUD
-// ---------------------------------------------------------------------------
-
-adminRouter.get('/bookings', requireAdmin, async (req, res, next) => {
+export async function listBookings(req: Request, res: Response, next: NextFunction) {
   try {
-    const { status, q } = req.query;
+    const status = getQueryString(req.query.status).trim();
+    const q = getQueryString(req.query.q).trim();
     const filter: Record<string, unknown> = {};
-    if (typeof status === 'string' && status !== 'All') {
+    if (status && status !== 'All' && ['Confirmed', 'Pending', 'Cancelled'].includes(status)) {
       filter.status = status;
     }
-    if (typeof q === 'string' && q.trim()) {
-      const safe = q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (q) {
+      const safe = escapeRegex(q);
       filter.$or = [
         { bookingRef: { $regex: safe, $options: 'i' } },
         { customerName: { $regex: safe, $options: 'i' } },
@@ -267,29 +350,24 @@ adminRouter.get('/bookings', requireAdmin, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.patch('/bookings/:id', requireAdmin, async (req, res, next) => {
+export async function updateBookingStatus(req: Request, res: Response, next: NextFunction) {
   try {
     const { status } = req.body as { status?: 'Confirmed' | 'Pending' | 'Cancelled' };
     if (!status || !['Confirmed', 'Pending', 'Cancelled'].includes(status)) {
       return res.status(400).json({ error: 'Invalid booking status' });
     }
-    const booking = await BookingModel.findByIdAndUpdate(
-      req.params.id,
-      { status },
-      { new: true },
-    ).lean();
+    const booking = await BookingModel.findByIdAndUpdate(req.params.id, { status }, { new: true }).lean();
     if (!booking) {
       return res.status(404).json({ error: 'Booking not found' });
     }
 
-    // Notify customer when status changes
     sendProjectEmail({
       to: booking.customerEmail,
       subject: `Booking ${booking.bookingRef} Status Update: ${status} — TourNaure`,
       text: `Hi ${booking.customerName},\n\nYour booking (${booking.bookingRef}) for ${booking.tourTitle} on ${booking.travelDate} is now marked as ${status}.\n\nBest regards,\nTourNaure Travel`,
-      html: `<p>Hi ${booking.customerName},</p><p>Your booking (<strong>${booking.bookingRef}</strong>) for <strong>${booking.tourTitle}</strong> on ${booking.travelDate} is now marked as <strong>${status}</strong>.</p><p>Best regards,<br/>TourNaure Travel</p>`,
+      html: `<p>Hi ${escapeHtml(booking.customerName)},</p><p>Your booking (<strong>${escapeHtml(booking.bookingRef)}</strong>) for <strong>${escapeHtml(booking.tourTitle)}</strong> on ${escapeHtml(booking.travelDate)} is now marked as <strong>${escapeHtml(status)}</strong>.</p><p>Best regards,<br/>TourNaure Travel</p>`,
       category: 'booking',
     }).catch(() => {});
 
@@ -297,9 +375,9 @@ adminRouter.patch('/bookings/:id', requireAdmin, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.delete('/bookings/:id', requireAdmin, async (req, res, next) => {
+export async function deleteBooking(req: Request, res: Response, next: NextFunction) {
   try {
     const deleted = await BookingModel.findByIdAndDelete(req.params.id).lean();
     if (!deleted) {
@@ -309,22 +387,18 @@ adminRouter.delete('/bookings/:id', requireAdmin, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-// ---------------------------------------------------------------------------
-// Tours CRUD
-// ---------------------------------------------------------------------------
-
-adminRouter.get('/tours', requireAdmin, async (_req, res, next) => {
+export async function listTours(_req: Request, res: Response, next: NextFunction) {
   try {
     const tours = await TourModel.find().sort({ featured: -1, title: 1 }).lean();
     return res.json({ tours });
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.post('/tours', requireAdmin, async (req, res, next) => {
+export async function createTour(req: Request, res: Response, next: NextFunction) {
   try {
     const body = req.body as Record<string, unknown>;
     const title = String(body.title || '').trim();
@@ -337,9 +411,7 @@ adminRouter.post('/tours', requireAdmin, async (req, res, next) => {
     const existing = await TourModel.findOne({ slug: baseSlug });
     const slug = existing ? `${baseSlug}-${Date.now().toString().slice(-4)}` : baseSlug;
 
-    const image =
-      String(body.image || '').trim() ||
-      '/src/assets/images/dest_bali_nusa_1795335069302.jpg';
+    const image = String(body.image || '').trim() || '/src/assets/images/dest_bali_nusa_1795335069302.jpg';
 
     const tour = await TourModel.create({
       slug,
@@ -352,7 +424,7 @@ adminRouter.post('/tours', requireAdmin, async (req, res, next) => {
       durationNights: Math.max(1, Number(body.durationNights) || 4),
       hotelRating: Math.min(5, Math.max(1, Number(body.hotelRating) || 5)),
       amenities: Array.isArray(body.amenities)
-        ? body.amenities
+        ? body.amenities.map((a) => String(a))
         : ['Reservations', 'Wireless Internet'],
       pricePerDay: Math.max(1, Number(body.pricePerDay) || 59),
       rating: Number(body.rating) || 4.8,
@@ -375,23 +447,13 @@ adminRouter.post('/tours', requireAdmin, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.put('/tours/:id', requireAdmin, async (req, res, next) => {
+export async function updateTour(req: Request, res: Response, next: NextFunction) {
   try {
     const body = req.body as Record<string, unknown>;
     const update: Record<string, unknown> = {};
-    const fields = [
-      'title',
-      'location',
-      'city',
-      'activityType',
-      'theme',
-      'shortDesc',
-      'overview',
-      'image',
-      'travelDate',
-    ];
+    const fields = ['title', 'location', 'city', 'activityType', 'theme', 'shortDesc', 'overview', 'image', 'travelDate'];
     for (const f of fields) {
       if (typeof body[f] === 'string' && String(body[f]).trim()) {
         update[f] = String(body[f]).trim();
@@ -411,9 +473,9 @@ adminRouter.put('/tours/:id', requireAdmin, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.delete('/tours/:id', requireAdmin, async (req, res, next) => {
+export async function deleteTour(req: Request, res: Response, next: NextFunction) {
   try {
     const deleted = await TourModel.findByIdAndDelete(req.params.id).lean();
     if (!deleted) {
@@ -423,22 +485,18 @@ adminRouter.delete('/tours/:id', requireAdmin, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-// ---------------------------------------------------------------------------
-// Destinations CRUD
-// ---------------------------------------------------------------------------
-
-adminRouter.get('/destinations', requireAdmin, async (_req, res, next) => {
+export async function listDestinations(_req: Request, res: Response, next: NextFunction) {
   try {
     const destinations = await DestinationModel.find().sort({ name: 1 }).lean();
     return res.json({ destinations });
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.post('/destinations', requireAdmin, async (req, res, next) => {
+export async function createDestination(req: Request, res: Response, next: NextFunction) {
   try {
     const body = req.body as Record<string, unknown>;
     const name = String(body.name || '').trim();
@@ -449,9 +507,7 @@ adminRouter.post('/destinations', requireAdmin, async (req, res, next) => {
     const baseSlug = slugify(String(body.slug || name));
     const existing = await DestinationModel.findOne({ slug: baseSlug });
     const slug = existing ? `${baseSlug}-${Date.now().toString().slice(-4)}` : baseSlug;
-    const image =
-      String(body.image || '').trim() ||
-      '/src/assets/images/dest_switzerland_lake_1795335066819.jpg';
+    const image = String(body.image || '').trim() || '/src/assets/images/dest_switzerland_lake_1795335066819.jpg';
 
     const destination = await DestinationModel.create({
       slug,
@@ -477,9 +533,9 @@ adminRouter.post('/destinations', requireAdmin, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.put('/destinations/:id', requireAdmin, async (req, res, next) => {
+export async function updateDestination(req: Request, res: Response, next: NextFunction) {
   try {
     const body = req.body as Record<string, unknown>;
     const update: Record<string, unknown> = {};
@@ -499,9 +555,9 @@ adminRouter.put('/destinations/:id', requireAdmin, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.delete('/destinations/:id', requireAdmin, async (req, res, next) => {
+export async function deleteDestination(req: Request, res: Response, next: NextFunction) {
   try {
     const deleted = await DestinationModel.findByIdAndDelete(req.params.id).lean();
     if (!deleted) {
@@ -511,22 +567,18 @@ adminRouter.delete('/destinations/:id', requireAdmin, async (req, res, next) => 
   } catch (err) {
     return next(err);
   }
-});
+}
 
-// ---------------------------------------------------------------------------
-// Enquiries & Direct Nodemailer Reply
-// ---------------------------------------------------------------------------
-
-adminRouter.get('/enquiries', requireAdmin, async (_req, res, next) => {
+export async function listEnquiries(_req: Request, res: Response, next: NextFunction) {
   try {
     const enquiries = await EnquiryModel.find().sort({ createdAt: -1 }).lean();
     return res.json({ enquiries });
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.patch('/enquiries/:id', requireAdmin, async (req, res, next) => {
+export async function updateEnquiryStatus(req: Request, res: Response, next: NextFunction) {
   try {
     const { status } = req.body as { status?: 'New' | 'Replied' | 'Archived' };
     if (!status || !['New', 'Replied', 'Archived'].includes(status)) {
@@ -540,12 +592,12 @@ adminRouter.patch('/enquiries/:id', requireAdmin, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.post('/enquiries/:id/reply', requireAdmin, async (req, res, next) => {
+export async function replyToEnquiry(req: Request, res: Response, next: NextFunction) {
   try {
     const { subject, message } = req.body as { subject?: string; message?: string };
-    if (!message?.trim()) {
+    if (typeof message !== 'string' || !message.trim()) {
       return res.status(400).json({ error: 'Reply message is required.' });
     }
     const enquiry = await EnquiryModel.findById(req.params.id);
@@ -553,17 +605,18 @@ adminRouter.post('/enquiries/:id/reply', requireAdmin, async (req, res, next) =>
       return res.status(404).json({ error: 'Enquiry not found' });
     }
 
-    const emailSubject = (subject || `Re: ${enquiry.subject}`).trim();
+    const emailSubject = String(subject || `Re: ${enquiry.subject}`).trim();
+    const safeReply = message.trim();
     const sendResult = await sendProjectEmail({
       to: enquiry.email,
       subject: emailSubject,
-      text: `Hi ${enquiry.name},\n\n${message.trim()}\n\nBest regards,\nTourNaure Concierge`,
-      html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;border:1px solid #d7ebee;border-radius:12px;"><p>Hi ${enquiry.name},</p><p>${message.trim().replace(/\n/g, '<br />')}</p><p style="margin-top:20px;color:#526c71;">Best regards,<br/><strong>TourNaure Travel</strong></p></div>`,
+      text: `Hi ${enquiry.name},\n\n${safeReply}\n\nBest regards,\nTourNaure Concierge`,
+      html: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #d7ebee;border-radius:12px;overflow:hidden;"><div style="background:#094B53;color:#fff;padding:18px 22px;"><h2 style="margin:0;font-size:18px;">TourNaure Travel Concierge</h2></div><div style="padding:20px 22px;color:#183135;font-size:14px;line-height:1.6;"><p>Hi ${escapeHtml(enquiry.name)},</p><p>${escapeHtml(safeReply).replace(/\n/g, '<br/>')}</p><p style="margin-top:16px;">Warm regards,<br/>TourNaure Concierge</p></div></div>`,
       category: 'reply',
     });
 
     enquiry.status = 'Replied';
-    enquiry.adminReply = message.trim();
+    enquiry.adminReply = safeReply;
     enquiry.repliedAt = new Date();
     await enquiry.save();
 
@@ -571,9 +624,9 @@ adminRouter.post('/enquiries/:id/reply', requireAdmin, async (req, res, next) =>
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.delete('/enquiries/:id', requireAdmin, async (req, res, next) => {
+export async function deleteEnquiry(req: Request, res: Response, next: NextFunction) {
   try {
     const deleted = await EnquiryModel.findByIdAndDelete(req.params.id).lean();
     if (!deleted) {
@@ -583,22 +636,18 @@ adminRouter.delete('/enquiries/:id', requireAdmin, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-// ---------------------------------------------------------------------------
-// Newsletter Subscribers
-// ---------------------------------------------------------------------------
-
-adminRouter.get('/subscribers', requireAdmin, async (_req, res, next) => {
+export async function listSubscribers(_req: Request, res: Response, next: NextFunction) {
   try {
     const subscribers = await NewsletterSubscriberModel.find().sort({ createdAt: -1 }).lean();
     return res.json({ subscribers });
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.delete('/subscribers/:id', requireAdmin, async (req, res, next) => {
+export async function deleteSubscriber(req: Request, res: Response, next: NextFunction) {
   try {
     const deleted = await NewsletterSubscriberModel.findByIdAndDelete(req.params.id).lean();
     if (!deleted) {
@@ -608,13 +657,9 @@ adminRouter.delete('/subscribers/:id', requireAdmin, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-// ---------------------------------------------------------------------------
-// Nodemailer SMTP Settings, Verification, Test Email & Logs
-// ---------------------------------------------------------------------------
-
-adminRouter.get('/mail-settings', requireAdmin, async (_req, res, next) => {
+export async function getMailSettings(_req: Request, res: Response, next: NextFunction) {
   try {
     const [cfg, logs] = await Promise.all([
       getResolvedMailConfig(),
@@ -640,9 +685,9 @@ adminRouter.get('/mail-settings', requireAdmin, async (_req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.put('/mail-settings', requireAdmin, async (req, res, next) => {
+export async function updateMailSettings(req: Request, res: Response, next: NextFunction) {
   try {
     const {
       smtpHost,
@@ -658,12 +703,12 @@ adminRouter.put('/mail-settings', requireAdmin, async (req, res, next) => {
     } = req.body as Record<string, unknown>;
 
     const existing = await MailSettingsModel.findOne({ key: 'default' });
-    const persisted = loadPersistedMailSettings();
-    const nextHost = String(smtpHost || existing?.smtpHost || persisted?.smtpHost || 'smtp.gmail.com').trim();
+    const embedded = loadEmbeddedMailSettings();
+    const nextHost = String(smtpHost || existing?.smtpHost || embedded?.smtpHost || 'smtp.gmail.com').trim();
     const rawPass =
       typeof smtpPass === 'string' && smtpPass.trim().length > 0
         ? smtpPass
-        : existing?.smtpPass || persisted?.smtpPass || process.env.SMTP_PASS || '';
+        : existing?.smtpPass || embedded?.smtpPass || process.env.SMTP_PASS || '';
     const nextPass = normalizeSmtpPass(rawPass, nextHost);
 
     const payloadToSave = {
@@ -679,7 +724,7 @@ adminRouter.put('/mail-settings', requireAdmin, async (req, res, next) => {
       autoReplyCustomers: typeof autoReplyCustomers === 'boolean' ? autoReplyCustomers : true,
     };
 
-    savePersistedMailSettings(payloadToSave);
+    saveEmbeddedMailSettings(payloadToSave);
 
     const updated = await MailSettingsModel.findOneAndUpdate(
       { key: 'default' },
@@ -711,28 +756,28 @@ adminRouter.put('/mail-settings', requireAdmin, async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.post('/mail-settings/verify', requireAdmin, async (_req, res, next) => {
+export async function verifyMailSettings(_req: Request, res: Response, next: NextFunction) {
   try {
     const result = await verifySmtpConnection();
     return res.json(result);
   } catch (err) {
     return next(err);
   }
-});
+}
 
-adminRouter.post('/mail-settings/test', requireAdmin, async (req, res, next) => {
+export async function sendTestEmail(req: Request, res: Response, next: NextFunction) {
   try {
     const { recipient } = req.body as { recipient?: string };
     const cfg = await getResolvedMailConfig();
-    const targetEmail = (recipient || cfg.notificationEmail || DEFAULT_OWNER_EMAIL).trim();
+    const targetEmail = String(recipient || cfg.notificationEmail || DEFAULT_OWNER_EMAIL).trim();
 
     const result = await sendProjectEmail({
       to: targetEmail,
       subject: 'TourNaure Nodemailer Connection Test',
       text: `Hello!\n\nThis is a live Nodemailer test email sent from your TourNaure backend (${cfg.smtpUser}).\nTimestamp: ${new Date().toISOString()}`,
-      html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;border:1px solid #d7ebee;border-radius:12px;overflow:hidden;"><div style="background:#094B53;color:#fff;padding:18px 22px;"><h2 style="margin:0;font-size:18px;">TourNaure Nodemailer Test</h2></div><div style="padding:20px 22px;color:#183135;font-size:14px;"><p>Your Nodemailer integration is connected with <strong>${cfg.smtpUser}</strong>.</p><p>Sent at: ${new Date().toISOString()}</p></div></div>`,
+      html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;border:1px solid #d7ebee;border-radius:12px;overflow:hidden;"><div style="background:#094B53;color:#fff;padding:18px 22px;"><h2 style="margin:0;font-size:18px;">TourNaure Nodemailer Test</h2></div><div style="padding:20px 22px;color:#183135;font-size:14px;"><p>Your Nodemailer integration is connected with <strong>${escapeHtml(cfg.smtpUser)}</strong>.</p><p>Sent at: ${new Date().toISOString()}</p></div></div>`,
       category: 'test',
     });
 
@@ -741,4 +786,4 @@ adminRouter.post('/mail-settings/test', requireAdmin, async (req, res, next) => 
   } catch (err) {
     return next(err);
   }
-});
+}
